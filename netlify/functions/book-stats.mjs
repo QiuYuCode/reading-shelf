@@ -1,8 +1,8 @@
 import { getStore } from "@netlify/blobs";
+import { readCounters } from "../../src/book-config.js";
 import catalog from "../../public/books/catalog.json" with { type: "json" };
 
 const books = new Set(catalog.map(({ id }) => id));
-const pagesOrigin = "https://qiuyucode.github.io";
 
 export const config = {
   path: "/api/book-stats",
@@ -15,10 +15,12 @@ export const config = {
 
 async function totals(store, book) {
   const prefix = `events/${book}/`;
-  const counts = { reads: 0, downloads: 0 };
+  const counter = readCounters.get(book);
+  const readPrefix = `${prefix}${counter?.event ?? "read"}/`;
+  const counts = { reads: counter?.initial ?? 0, downloads: 0 };
   for await (const page of store.list({ prefix, paginate: true })) {
     for (const entry of page.blobs) {
-      if (entry.key.startsWith(`${prefix}read/`)) counts.reads += 1;
+      if (entry.key.startsWith(readPrefix)) counts.reads += counter?.increment ?? 1;
       if (entry.key.startsWith(`${prefix}download/`)) counts.downloads += 1;
     }
   }
@@ -28,21 +30,14 @@ async function totals(store, book) {
 export default async function bookStats(request) {
   const url = new URL(request.url);
   const origin = request.headers.get("origin");
-  const allowed = origin === url.origin || origin === pagesOrigin;
+  const allowed = origin === url.origin;
   const headers = {
     "Cache-Control": "no-store",
     Vary: "Origin",
-    ...(allowed ? { "Access-Control-Allow-Origin": origin } : {}),
   };
   const reply = (data, status = 200) => Response.json(data, { status, headers });
-  if (request.method === "OPTIONS" && allowed) {
-    return new Response(null, {
-      status: 204,
-      headers: { ...headers, "Access-Control-Allow-Methods": "GET, POST, OPTIONS", "Access-Control-Allow-Headers": "Content-Type" },
-    });
-  }
   if (request.method !== "GET" && request.method !== "POST") {
-    return new Response(null, { status: 405, headers: { ...headers, Allow: "GET, POST, OPTIONS" } });
+    return new Response(null, { status: 405, headers: { ...headers, Allow: "GET, POST" } });
   }
   if (origin && !allowed) return reply({ error: "Origin denied" }, 403);
 
@@ -67,7 +62,8 @@ export default async function bookStats(request) {
       return reply({ error: "Invalid event" }, 400);
     }
 
-    await store.set(`events/${book}/${type}/${id}`, "1");
+    const eventKind = type === "read" ? (readCounters.get(book)?.event ?? type) : type;
+    await store.set(`events/${book}/${eventKind}/${id}`, "1");
     return reply(await totals(store, book));
   } catch (error) {
     console.error("Could not access book statistics", error.name);

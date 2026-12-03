@@ -1,9 +1,7 @@
 import { asset, getSaved, save } from "./browser.js";
+import { readCounters } from "./book-config.js";
 
-const statsHost = location.hostname === "qiuyucode.github.io"
-  ? "https://qyc-reading-shelf.netlify.app"
-  : "";
-const statsPath = `${statsHost}/api/book-stats`;
+const statsPath = "/api/book-stats";
 const displayNumber = new Intl.NumberFormat("zh-CN");
 const cachedStats = new Map();
 
@@ -46,8 +44,17 @@ async function sendEvent(book, type, id) {
   return response.json();
 }
 
+function readKey(book) {
+  const counter = readCounters.get(book.id);
+  return counter ? `reader-read:${book.id}:${counter.event}` : `reader-read:${book.id}`;
+}
+
+export function beginRead(book) {
+  save(readKey(book), "", true);
+}
+
 export async function recordRead(book, root) {
-  const key = `reader-read:${book.id}`;
+  const key = readKey(book);
   const value = getSaved(key, true);
   if (value === "recorded") return;
   const id = value || eventId();
@@ -68,6 +75,7 @@ export function bindDownload(link, book, root) {
   const filename = `${book.title}.${book.format}`;
   if (new URL(link.href).origin === location.origin) link.download = filename;
   link.setAttribute("aria-label", `下载《${book.title}》${book.format.toUpperCase()} 原件`);
+  link.textContent = `下载 ${book.format.toUpperCase()}`;
   link.title = `原件 ${(book.bytes / 1_000_000).toFixed(1)} MB`;
   link.addEventListener("click", () => {
     sendEvent(book, "download", eventId()).then((result) => display(book, root, result)).catch(() => {});

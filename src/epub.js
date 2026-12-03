@@ -8,7 +8,7 @@ export async function epubReader({ book, stage, onFirstPage, entryButton, closeO
   const status = document.querySelector("#stage-status");
   const previous = document.querySelector("#previous-page");
   const next = document.querySelector("#next-page");
-  const chapter = document.querySelector("#chapter-location");
+  const chapter = document.querySelector("#current-section");
   const zoomLabel = document.querySelector("#zoom-reset");
   const progressLabel = document.querySelector("#reading-progress");
   const contents = document.querySelector("#nav-toc");
@@ -24,10 +24,10 @@ export async function epubReader({ book, stage, onFirstPage, entryButton, closeO
     const dark = document.documentElement.dataset.theme === "dark";
     view.renderer.setStyles?.(`
       :root { color-scheme: ${dark ? "dark" : "light"}; }
-      body { background: ${dark ? "#202c29" : "#fdfcf8"} !important;
-        color: ${dark ? "#dce5de" : "#20302a"} !important;
+      body { background: ${dark ? "#27211d" : "#fffaf1"} !important;
+        color: ${dark ? "#f6ece1" : "#302820"} !important;
         font-size: ${fontSize}% !important; line-height: 1.75; }
-      a { color: ${dark ? "#a4d7bf" : "#176750"}; }
+      a { color: ${dark ? "#e5b69a" : "#804334"}; }
     `);
   }
 
@@ -39,7 +39,6 @@ export async function epubReader({ book, stage, onFirstPage, entryButton, closeO
       setLocation("location", detail.cfi);
     }
     chapter.textContent = detail.tocItem?.label || "正文";
-    chapter.hidden = false;
     progressLabel.textContent = `${Math.round(fraction * 100)}%`;
     previous.disabled = Boolean(view.renderer.atStart);
     next.disabled = Boolean(view.renderer.atEnd);

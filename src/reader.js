@@ -1,4 +1,4 @@
-import { bookAsset, getSaved, notify, save, sizeLabel } from "./browser.js";
+import { bookAsset, getSaved, notify, save } from "./browser.js";
 import { bindDownload, recordRead, updateStats } from "./stats.js";
 
 const narrow = matchMedia("(max-width: 800px)");
@@ -40,13 +40,19 @@ function pdfReader(book, stage, closeNavigation, onFirstPage) {
   paper.className = "paper-wrap";
   paper.hidden = true;
   stage.append(paper);
+  stage.classList.add("pdf-swipe");
   pageNumber.max = total;
   dom("page-total").textContent = `/ ${total}`;
   const initial = new URLSearchParams(location.search).get("page") || getSaved(`reader-position:${book.id}`);
   const toc = book.toc || [];
   const tocButtons = [];
+  const previews = new Map();
   let current = 0;
+  let displayedPage = 0;
   let requestIndex = 0;
+  let preloadTimer;
+  let original;
+  let gesture;
   let zoom = 1;
   let image;
   let textIndex;
@@ -57,35 +63,111 @@ function pdfReader(book, stage, closeNavigation, onFirstPage) {
     if (!image) return;
     const ratio = image.naturalWidth / image.naturalHeight;
     const margin = narrow.matches ? 20 : 42;
-    const width = Math.min(stage.clientWidth - margin, (stage.clientHeight - margin) * ratio);
-    image.style.width = `${Math.max(width * zoom, 100)}px`;
+    const width = Math.max(100, Math.min(stage.clientWidth - margin, (stage.clientHeight - margin) * ratio));
+    image.style.width = `${width * zoom}px`;
+    stage.parentElement.style.setProperty("--page-width", `${width}px`);
+  }
+
+  function requestImage(page, folder, priority) {
+    const picture = new Image();
+    picture.className = "pdf-page";
+    picture.alt = `《${book.title}》第 ${page} 页`;
+    picture.draggable = false;
+    picture.fetchPriority = priority;
+    picture.src = bookAsset(book, `${folder}/${String(page).padStart(4, "0")}.webp`);
+    return { picture, ready: picture.decode() };
+  }
+
+  function requestPreview(page, priority) {
+    const existing = previews.get(page);
+    if (existing) {
+      existing.picture.fetchPriority = priority;
+      return existing;
+    }
+    const pending = requestImage(page, "previews", priority);
+    pending.ready = pending.ready.catch((error) => {
+      if (previews.get(page) === pending) previews.delete(page);
+      throw error;
+    });
+    previews.set(page, pending);
+    return pending;
+  }
+
+  function preloadNeighbors(page) {
+    const connection = navigator.connection;
+    if (!book.pagePreviews || connection?.saveData || connection?.effectiveType?.endsWith("2g")) return;
+    preloadTimer = setTimeout(() => {
+      if (document.hidden) return;
+      for (const neighbor of [page + 1, page - 1]) {
+        if (neighbor >= 1 && neighbor <= total && !previews.has(neighbor)) {
+          requestPreview(neighbor, "low").ready.catch(() => {});
+        }
+      }
+    }, 120);
+  }
+
+  async function showDetail() {
+    if (!book.pagePreviews || zoom <= 1 || displayedPage !== current || !image || original) return;
+    const pending = requestImage(current, "pages", "high");
+    original = pending;
+    try {
+      await pending.ready;
+    } catch {
+      if (original === pending) original = null;
+      return;
+    }
+    if (original !== pending) return;
+    image = pending.picture;
+    paper.replaceChildren(image);
+    resize();
   }
 
   async function goTo(target) {
     const page = Math.min(total, Math.max(1, Number.parseInt(target, 10) || 1));
     const request = ++requestIndex;
     current = page;
+    clearTimeout(preloadTimer);
+    if (original && !original.picture.complete) original.picture.removeAttribute("src");
+    original = null;
+    for (const [number, pending] of previews) {
+      if (Math.abs(number - page) > 1) {
+        previews.delete(number);
+        if (!pending.picture.complete) pending.picture.removeAttribute("src");
+      } else if (number !== page) {
+        pending.picture.fetchPriority = "low";
+      }
+    }
     pageNumber.value = page;
     previous.disabled = page === 1;
     next.disabled = page === total;
     status.hidden = !paper.hidden;
     status.textContent = "正在加载书页…";
-    const rendered = new Image();
-    rendered.className = "pdf-page";
-    rendered.alt = `《${book.title}》第 ${page} 页`;
-    rendered.src = bookAsset(book, `pages/${String(page).padStart(4, "0")}.webp`);
-    try {
-      await rendered.decode();
-    } catch {
-      if (request === requestIndex) {
+    let pending;
+    if (book.pagePreviews) {
+      try {
+        pending = requestPreview(page, "high");
+        await pending.ready;
+      } catch {
+        pending = null;
+      }
+    }
+    if (request !== requestIndex) return;
+    if (!pending) {
+      pending = requestImage(page, "pages", "high");
+      original = pending;
+      try {
+        await pending.ready;
+      } catch {
+        if (request !== requestIndex) return;
         paper.hidden = true;
         status.hidden = false;
         status.textContent = `第 ${page} 页加载失败，请重新跳转到该页。`;
+        return;
       }
-      return;
     }
     if (request !== requestIndex) return;
-    image = rendered;
+    displayedPage = page;
+    image = pending.picture;
     paper.replaceChildren(image);
     paper.hidden = false;
     status.hidden = true;
@@ -95,6 +177,7 @@ function pdfReader(book, stage, closeNavigation, onFirstPage) {
     save(`reader-position:${book.id}`, page);
     setLocation("page", page);
     const activeIndex = toc.findLastIndex((entry) => entry.page <= page);
+    dom("current-section").textContent = toc[activeIndex]?.title || `第 ${page} 页`;
     tocButtons.forEach((button, index) => {
       button.toggleAttribute("data-current", index === activeIndex);
       if (index === activeIndex) button.setAttribute("aria-current", "location");
@@ -104,7 +187,32 @@ function pdfReader(book, stage, closeNavigation, onFirstPage) {
       counted = true;
       onFirstPage();
     }
+    showDetail();
+    preloadNeighbors(page);
   }
+
+  function turn(direction) {
+    const destination = current + direction;
+    if (current && destination >= 1 && destination <= total) goTo(destination);
+  }
+
+  stage.addEventListener("touchstart", (event) => {
+    gesture = event.touches.length === 1 && zoom <= 1 && (window.visualViewport?.scale ?? 1) <= 1
+      ? event.touches[0]
+      : null;
+  }, { passive: true });
+  stage.addEventListener("touchcancel", () => { gesture = null; }, { passive: true });
+  stage.addEventListener("touchend", (event) => {
+    const touch = event.changedTouches[0];
+    if (!gesture || touch.identifier !== gesture.identifier) return;
+    const horizontal = touch.clientX - gesture.clientX;
+    const vertical = touch.clientY - gesture.clientY;
+    gesture = null;
+    if (zoom <= 1 && Math.abs(horizontal) >= 48 && Math.abs(horizontal) >= Math.abs(vertical) * 1.5) {
+      if (event.cancelable) event.preventDefault();
+      requestAnimationFrame(() => turn(horizontal < 0 ? 1 : -1));
+    }
+  }, { passive: false });
 
   for (const entry of toc) {
     const button = entryButton(entry.title, `第 ${entry.page} 页`, () => {
@@ -125,11 +233,13 @@ function pdfReader(book, stage, closeNavigation, onFirstPage) {
 
   return {
     init: () => goTo(initial || 1),
-    turn: (direction) => current && goTo(current + direction),
+    turn,
     zoom(scale) {
-      zoom = scale ? Math.max(0.65, Math.min(3, Math.round(100 * (zoom + scale * 0.2)) / 100)) : 1;
+      zoom = scale ? Math.max(0.65, Math.min(5, zoom * 1.25 ** scale)) : 1;
+      stage.classList.toggle("pdf-swipe", zoom <= 1);
       dom("zoom-reset").textContent = zoom === 1 ? "适应" : `${Math.round(zoom * 100)}%`;
       resize();
+      showDetail();
     },
     showPages() {
       if (pagesLoaded) return;
@@ -189,15 +299,19 @@ function pdfReader(book, stage, closeNavigation, onFirstPage) {
 
 export async function showReader(main, book) {
   main.replaceChildren(document.querySelector("#reader-template").content.cloneNode(true));
-  document.title = `${book.title} · 阅览室`;
+  document.title = `${book.title} · 在线阅读`;
   document.body.classList.add("viewing-book");
   const reader = main.querySelector(".reader");
-  const headerTitle = dom("header-book");
-  headerTitle.textContent = book.subtitle || book.title;
-  headerTitle.hidden = false;
+  dom("reader-controls").append(dom("theme-toggle"));
   reader.querySelector("h1").textContent = book.title;
-  for (const label of reader.querySelectorAll(".format-tag")) label.textContent = book.format.toUpperCase();
-  reader.querySelector(".book-length").textContent = sizeLabel(book);
+  reader.querySelector(".nav-book-title").textContent = book.title;
+  reader.querySelector(".book-description").textContent = [book.subtitle, book.author].filter(Boolean).join(" · ");
+  if (book.cover) {
+    const cover = reader.querySelector(".nav-cover");
+    cover.addEventListener("error", () => { cover.hidden = true; }, { once: true });
+    cover.src = bookAsset(book, book.pagePreviews ? "thumbs/0001.webp" : "cover.webp");
+    cover.hidden = false;
+  }
   bindDownload(reader.querySelector(".download-link"), book, reader);
   updateStats(book, reader);
 
@@ -229,7 +343,10 @@ export async function showReader(main, book) {
   }
 
   function closeOnMobile() {
-    if (narrow.matches) setNavigation(false);
+    if (narrow.matches) {
+      setNavigation(false);
+      stage.focus({ preventScroll: true });
+    }
   }
 
   function handleKeys(event) {
@@ -257,12 +374,27 @@ export async function showReader(main, book) {
     }
   }
 
-  setNavigation(!narrow.matches);
-  narrow.addEventListener("change", () => setNavigation(!narrow.matches));
+  setNavigation(true);
   toggle.addEventListener("click", () => setNavigation(navigation.hidden));
+  reader.querySelector(".navigation-backdrop").addEventListener("click", closeOnMobile);
   for (const tab of tabs) tab.addEventListener("click", () => showTab(tab.dataset.nav, true));
-  dom("previous-page").addEventListener("click", () => controller?.turn(-1));
-  dom("next-page").addEventListener("click", () => controller?.turn(1));
+  for (const [id, direction] of [["previous-page", -1], ["next-page", 1]]) {
+    const button = dom(id);
+    let start;
+    button.addEventListener("click", () => controller?.turn(direction));
+    button.addEventListener("touchstart", (event) => {
+      start = event.touches.length === 1 ? event.touches[0] : null;
+    }, { passive: true });
+    button.addEventListener("touchend", (event) => {
+      const touch = event.changedTouches[0];
+      const tap = start && start.identifier === touch.identifier
+        && Math.hypot(touch.clientX - start.clientX, touch.clientY - start.clientY) < 12;
+      start = null;
+      if (!tap || button.disabled || !event.cancelable) return;
+      event.preventDefault();
+      controller?.turn(direction);
+    }, { passive: false });
+  }
   dom("zoom-out").addEventListener("click", () => controller?.zoom(-1));
   dom("zoom-in").addEventListener("click", () => controller?.zoom(1));
   dom("zoom-reset").addEventListener("click", () => controller?.zoom(0));

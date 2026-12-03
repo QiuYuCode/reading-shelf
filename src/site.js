@@ -1,6 +1,7 @@
 import "./styles.css";
-import { asset, bookAsset, getSaved, notify, save, sizeLabel } from "./browser.js";
-import { bindDownload, updateStats } from "./stats.js";
+import { featuredBookId } from "./book-config.js";
+import { asset, bookAsset, getSaved, notify, save } from "./browser.js";
+import { bindDownload, beginRead, updateStats } from "./stats.js";
 
 const themeButton = document.querySelector("#theme-toggle");
 function setTheme(theme) {
@@ -18,57 +19,51 @@ themeButton.addEventListener("click", () => {
   document.dispatchEvent(new Event("reader-theme-change"));
 });
 
-function showShelf(main, catalog) {
-  main.replaceChildren(document.querySelector("#shelf-template").content.cloneNode(true));
-  const grid = main.querySelector(".shelf-grid");
-  const empty = main.querySelector(".empty-state");
-  const filter = main.querySelector("input");
-  const cards = catalog.map((book) => {
-    const card = document.querySelector("#book-template").content.firstElementChild.cloneNode(true);
-    const target = `?book=${encodeURIComponent(book.id)}`;
-    for (const link of card.querySelectorAll(".cover-link, .book-title, .read-link")) link.href = target;
-    card.querySelector(".book-title").textContent = book.title;
-    card.querySelector(".book-description").textContent = [book.subtitle, book.author].filter(Boolean).join(" · ");
-    card.querySelector(".format-tag").textContent = book.format.toUpperCase();
-    card.querySelector(".book-length").textContent = sizeLabel(book);
-    const cover = card.querySelector(".book-cover");
-    const fallback = card.querySelector(".cover-fallback");
-    fallback.textContent = book.title;
-    const showFallback = () => {
-      cover.hidden = true;
-      fallback.hidden = false;
-    };
-    if (book.cover) {
-      cover.addEventListener("error", showFallback, { once: true });
-      cover.src = bookAsset(book, "cover.webp");
-    } else {
-      showFallback();
-    }
-    bindDownload(card.querySelector(".download-link"), book, card);
-    updateStats(book, card);
-    return { card, searchable: `${book.title} ${book.subtitle} ${book.author}`.toLowerCase().normalize("NFKC") };
-  });
-  grid.append(...cards.map(({ card }) => card));
-
-  const applyFilter = () => {
-    const term = filter.value.trim().toLowerCase().normalize("NFKC");
-    let shown = 0;
-    for (const { card, searchable } of cards) {
-      card.hidden = !searchable.includes(term);
-      if (!card.hidden) shown += 1;
-    }
-    empty.textContent = catalog.length ? "没有找到匹配的书籍。" : "书架上还没有书。";
-    empty.hidden = shown !== 0;
-    main.querySelector(".shelf-count").textContent = term ? `${shown} 本匹配` : `${catalog.length} 本电子书`;
+function showCover(main, book) {
+  main.replaceChildren(document.querySelector("#cover-template").content.cloneNode(true));
+  document.title = `${book.title} · 在线阅读`;
+  document.querySelector(".brand").textContent = book.title;
+  main.querySelector("h1").textContent = book.title;
+  main.querySelector(".book-description").textContent = [book.subtitle, book.author].filter(Boolean).join(" · ");
+  const target = new URLSearchParams({ book: book.id });
+  const contents = book.toc?.find(({ title }) => title === "目录原页");
+  if (contents) target.set("page", contents.page);
+  for (const link of main.querySelectorAll(".cover-link, .read-link")) {
+    link.href = `?${target}`;
+    link.addEventListener("click", (event) => {
+      if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) beginRead(book);
+    });
+  }
+  main.querySelector(".cover-link").setAttribute("aria-label", `打开《${book.title}》目录`);
+  const cover = main.querySelector(".book-cover");
+  const fallback = main.querySelector(".cover-fallback");
+  fallback.textContent = book.title;
+  cover.alt = `《${book.title}》封面`;
+  const showFallback = () => {
+    cover.hidden = true;
+    fallback.hidden = false;
   };
-  filter.addEventListener("input", applyFilter);
-  applyFilter();
+  if (book.cover) {
+    const standardCover = bookAsset(book, "cover.webp");
+    cover.addEventListener("error", () => {
+      if (cover.src === standardCover) showFallback();
+      else cover.src = standardCover;
+    });
+    cover.fetchPriority = "high";
+    cover.src = book.pagePreviews && matchMedia("(max-width: 800px)").matches
+      ? bookAsset(book, "cover-small.webp")
+      : standardCover;
+  } else {
+    showFallback();
+  }
+  bindDownload(main.querySelector(".download-link"), book, main);
+  updateStats(book, main);
 }
 
 async function start() {
   const main = document.querySelector("#main");
   try {
-    const response = await fetch(asset("books/catalog.json"));
+    const response = await fetch(asset("books/catalog.json"), { cache: "no-cache" });
     if (!response.ok) throw new Error(`Catalog HTTP ${response.status}`);
     const catalog = await response.json();
     const id = new URLSearchParams(location.search).get("book");
@@ -77,14 +72,16 @@ async function start() {
       const { showReader } = await import("./reader.js");
       await showReader(main, book);
     } else {
-      showShelf(main, catalog);
-      if (id) notify("书架中没有这本书");
+      const featuredBook = catalog.find((entry) => entry.id === featuredBookId) || catalog[0];
+      if (!featuredBook) throw new Error("No book available");
+      showCover(main, featuredBook);
+      if (id) notify("找不到这本书");
     }
   } catch (error) {
     console.error(error);
     const status = document.createElement("p");
     status.className = "initial-status";
-    status.textContent = "书架加载失败，请刷新页面重试。";
+    status.textContent = "封面加载失败，请刷新页面重试。";
     main.replaceChildren(status);
   }
 }

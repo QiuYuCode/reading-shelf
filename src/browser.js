@@ -3,11 +3,9 @@ export function asset(path) {
 }
 
 export function bookAsset(book, path) {
-  return asset(`books/${book.id}/${path}`);
-}
-
-export function sizeLabel(book) {
-  return book.format === "pdf" ? `${book.pages} 页` : `${(book.bytes / 1_000_000).toFixed(1)} MB`;
+  const url = new URL(asset(`books/${book.id}/${path}`));
+  if (book.assetVersion) url.searchParams.set("v", book.assetVersion);
+  return url.href;
 }
 
 export function getSaved(key, session = false) {

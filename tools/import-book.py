@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 import json
 import posixpath
 import re
@@ -19,17 +20,19 @@ PDF = None
 OUTPUT = None
 OCR_ENABLED = False
 OCR_ENGINE = None
+HIGH_RESOLUTION = False
 
 
 def write_json(path, data):
     path.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
 
 
-def init_pdf(source, destination, enable_ocr):
-    global PDF, OUTPUT, OCR_ENABLED
+def init_pdf(source, destination, enable_ocr, high_resolution):
+    global PDF, OUTPUT, OCR_ENABLED, HIGH_RESOLUTION
     PDF = pymupdf.open(source)
     OUTPUT = destination
     OCR_ENABLED = enable_ocr
+    HIGH_RESOLUTION = high_resolution
 
 
 def clean_text(text):
@@ -39,14 +42,27 @@ def clean_text(text):
     return re.sub(r"(?<=[\u3400-\u9fff]) (?=[\u3400-\u9fff])", "", text)
 
 
+def save_webp_preview(image, path, bounds):
+    preview = image.copy()
+    preview.thumbnail(bounds, Image.Resampling.LANCZOS)
+    preview.save(path, "WEBP", quality=90, method=3)
+
+
 def render_page(index):
     global OCR_ENGINE
     page = PDF[index]
-    scale = min(3.4, 1480 / page.rect.width, 2200 / page.rect.height)
+    if HIGH_RESOLUTION:
+        scale = min(5, 2440 / page.rect.width, 3440 / page.rect.height)
+    else:
+        scale = min(3.4, 1480 / page.rect.width, 2200 / page.rect.height)
     pixmap = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
     image = Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples)
     name = f"{index + 1:04}.webp"
-    image.save(OUTPUT / "pages" / name, "WEBP", quality=82, method=4)
+    if HIGH_RESOLUTION:
+        image.save(OUTPUT / "pages" / name, "WEBP", lossless=True, method=2)
+        save_webp_preview(image, OUTPUT / "previews" / name, (1440, 2040))
+    else:
+        image.save(OUTPUT / "pages" / name, "WEBP", quality=82, method=4)
     text = clean_text(page.get_text(sort=True))
     ocr_used = False
     if OCR_ENABLED and len(text) < 110:
@@ -54,7 +70,9 @@ def render_page(index):
             from rapidocr_onnxruntime import RapidOCR
 
             OCR_ENGINE = RapidOCR(intra_op_num_threads=2, inter_op_num_threads=1)
-        rows, _ = OCR_ENGINE(pixmap.tobytes("png"), use_cls=False)
+        ocr_scale = min(3.4, 1480 / page.rect.width, 2200 / page.rect.height)
+        ocr_pixmap = page.get_pixmap(matrix=pymupdf.Matrix(ocr_scale, ocr_scale), alpha=False) if HIGH_RESOLUTION else pixmap
+        rows, _ = OCR_ENGINE(ocr_pixmap.tobytes("png"), use_cls=False)
         if rows:
             recognized = clean_text("\n".join(row[1] for row in rows))
             if len(recognized) > len(text):
@@ -62,8 +80,10 @@ def render_page(index):
                 ocr_used = True
     if index == 0:
         cover = image.copy()
-        cover.thumbnail((540, 760), Image.Resampling.LANCZOS)
-        cover.save(OUTPUT / "cover.webp", "WEBP", quality=88, method=4)
+        cover.thumbnail((1120, 1540) if HIGH_RESOLUTION else (540, 760), Image.Resampling.LANCZOS)
+        cover.save(OUTPUT / "cover.webp", "WEBP", quality=94 if HIGH_RESOLUTION else 88, method=4)
+        if HIGH_RESOLUTION:
+            save_webp_preview(cover, OUTPUT / "cover-small.webp", (720, 1010))
     image.thumbnail((150, 210), Image.Resampling.LANCZOS)
     image.save(OUTPUT / "thumbs" / name, "WEBP", quality=68, method=3)
     return text, ocr_used
@@ -72,6 +92,8 @@ def render_page(index):
 def prepare_pdf(args, destination):
     (destination / "pages").mkdir()
     (destination / "thumbs").mkdir()
+    if args.high_resolution:
+        (destination / "previews").mkdir()
     with pymupdf.open(args.file) as pdf:
         count = len(pdf)
         if pdf.needs_pass or not count:
@@ -90,7 +112,7 @@ def prepare_pdf(args, destination):
     with ProcessPoolExecutor(
         max_workers=args.workers,
         initializer=init_pdf,
-        initargs=(args.file, destination, args.ocr),
+        initargs=(args.file, destination, args.ocr, args.high_resolution),
     ) as pool:
         for number, (text, ocr_used) in enumerate(pool.map(render_page, range(count), chunksize=3), 1):
             index.append(text)
@@ -105,7 +127,14 @@ def prepare_pdf(args, destination):
             raise ValueError(f"目录页码无效：{entry}")
     if not outline:
         outline = [{"title": "封面", "page": 1}]
-    return {"title": title, "author": author, "pages": count, "toc": outline, "ocr": used_ocr}
+    return {
+        "title": title,
+        "author": author,
+        "pages": count,
+        "toc": outline,
+        "ocr": used_ocr,
+        "pagePreviews": args.high_resolution,
+    }
 
 
 def prepare_epub(args, destination):
@@ -146,6 +175,7 @@ def main():
     parser.add_argument("--download-url", help="外部原件直链，PDF 使用")
     parser.add_argument("--toc", type=Path, help="自定义 PDF 目录 JSON")
     parser.add_argument("--ocr", action="store_true", help="补充识别没有文本层的页面")
+    parser.add_argument("--high-resolution", action="store_true", help="生成高分辨率无损 WebP 书页，适合含二维码的 PDF")
     parser.add_argument("--workers", type=int, default=4)
     args = parser.parse_args()
     extension = args.file.suffix.lower().lstrip(".")
@@ -155,6 +185,8 @@ def main():
         parser.error("--id 只能使用小写字母、数字和连字符")
     if args.download_url and (extension != "pdf" or not args.download_url.startswith("https://")):
         parser.error("--download-url 必须是 PDF 原件的 HTTPS 链接")
+    if args.high_resolution and extension != "pdf":
+        parser.error("--high-resolution 仅支持 PDF")
     if args.workers < 1:
         parser.error("--workers 必须大于零")
 
@@ -169,6 +201,8 @@ def main():
                 shutil.copyfile(args.file, generated / "original.pdf")
         else:
             metadata = prepare_epub(args, generated)
+        with args.file.open("rb") as source:
+            version = hashlib.file_digest(source, "sha256").hexdigest()[:12]
         book = {
             "id": args.id,
             "format": extension,
@@ -176,6 +210,7 @@ def main():
             "cover": True,
             "downloadUrl": args.download_url or f"books/{args.id}/original.{extension}",
             "bytes": args.file.stat().st_size,
+            "assetVersion": f"{version}-hd" if args.high_resolution else version,
             **metadata,
         }
         shutil.copytree(generated, BOOKS / args.id, dirs_exist_ok=True)
