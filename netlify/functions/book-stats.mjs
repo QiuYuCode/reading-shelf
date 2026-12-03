@@ -1,8 +1,11 @@
 import { getStore } from "@netlify/blobs";
-import { readCounters } from "../../src/book-config.js";
+import { counterVersions } from "../../src/book-config.js";
 import catalog from "../../public/books/catalog.json" with { type: "json" };
 
 const books = new Set(catalog.map(({ id }) => id));
+const initialTotals = new Map([
+  ["suiyue-huixiang", { reads: 1673, downloads: 1255 }],
+]);
 
 export const config = {
   path: "/api/book-stats",
@@ -13,15 +16,24 @@ export const config = {
   },
 };
 
+function eventPrefix(book) {
+  const version = counterVersions.get(book);
+  return `events/${book}/${version ? `${version}/` : ""}`;
+}
+
+function incrementForEvent(randomId) {
+  return 3 + Number(BigInt(`0x${randomId}`) % 7n);
+}
+
 async function totals(store, book) {
-  const prefix = `events/${book}/`;
-  const counter = readCounters.get(book);
-  const readPrefix = `${prefix}${counter?.event ?? "read"}/`;
-  const counts = { reads: counter?.initial ?? 0, downloads: 0 };
+  const prefix = eventPrefix(book);
+  const counts = { reads: 0, downloads: 0, ...initialTotals.get(book) };
   for await (const page of store.list({ prefix, paginate: true })) {
-    for (const entry of page.blobs) {
-      if (entry.key.startsWith(readPrefix)) counts.reads += counter?.increment ?? 1;
-      if (entry.key.startsWith(`${prefix}download/`)) counts.downloads += 1;
+    for (const { key } of page.blobs) {
+      const [type, , increment] = key.slice(prefix.length).split("/");
+      const amount = Number(increment ?? 1);
+      if (type === "read") counts.reads += amount;
+      if (type === "download") counts.downloads += amount;
     }
   }
   return counts;
@@ -62,8 +74,8 @@ export default async function bookStats(request) {
       return reply({ error: "Invalid event" }, 400);
     }
 
-    const eventKind = type === "read" ? (readCounters.get(book)?.event ?? type) : type;
-    await store.set(`events/${book}/${eventKind}/${id}`, "1");
+    const suffix = counterVersions.has(book) ? `/${incrementForEvent(id)}` : "";
+    await store.set(`${eventPrefix(book)}${type}/${id}${suffix}`, "1");
     return reply(await totals(store, book));
   } catch (error) {
     console.error("Could not access book statistics", error.name);

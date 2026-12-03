@@ -1,5 +1,5 @@
 import { asset, getSaved, save } from "./browser.js";
-import { readCounters } from "./book-config.js";
+import { counterVersions } from "./book-config.js";
 
 const statsPath = "/api/book-stats";
 const displayNumber = new Intl.NumberFormat("zh-CN");
@@ -45,8 +45,8 @@ async function sendEvent(book, type, id) {
 }
 
 function readKey(book) {
-  const counter = readCounters.get(book.id);
-  return counter ? `reader-read:${book.id}:${counter.event}` : `reader-read:${book.id}`;
+  const version = counterVersions.get(book.id);
+  return version ? `reader-read:${book.id}:${version}` : `reader-read:${book.id}`;
 }
 
 export function beginRead(book) {
