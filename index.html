@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="在书架中查找、在线阅读并下载电子书。">
+    <meta name="theme-color" content="#eef3ef">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' blob:; img-src 'self' blob: data:; font-src 'self' blob: data:; frame-src 'self' blob:; connect-src 'self' blob: ws://localhost:* ws://127.0.0.1:* https://qyc-reading-shelf.netlify.app; object-src 'none'; base-uri 'self'">
+    <title>阅览室</title>
+    <script type="module" src="/src/site.js"></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">跳到内容</a>
+    <header class="site-header">
+      <a class="brand" href="./" aria-label="阅览室书架">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span>阅览室</span>
+      </a>
+      <p id="header-book" class="header-book" hidden></p>
+      <button id="theme-toggle" class="icon-button" type="button" aria-label="切换深色模式" title="切换深色模式">☾</button>
+    </header>
+    <main id="main">
+      <p class="initial-status" role="status">正在加载书架…</p>
+    </main>
+    <div id="toast" class="toast" role="status" hidden></div>
+
+    <template id="shelf-template">
+      <section class="shelf">
+        <div class="shelf-heading">
+          <div>
+            <h1>我的书架</h1>
+            <p class="shelf-count"></p>
+          </div>
+          <label class="filter">
+            <span class="magnifier" aria-hidden="true"></span>
+            <input type="search" aria-label="搜索书架" placeholder="搜索书名或作者">
+          </label>
+        </div>
+        <div class="shelf-grid"></div>
+        <p class="empty-state" hidden></p>
+      </section>
+    </template>
+
+    <template id="book-template">
+      <article class="book-card">
+        <a class="cover-link" tabindex="-1" aria-hidden="true">
+          <img class="book-cover" alt="" width="270" height="380">
+          <span class="cover-fallback" hidden></span>
+        </a>
+        <div class="book-details">
+          <div class="book-specs"><span class="format-tag"></span><span class="book-length"></span></div>
+          <h2><a class="book-title"></a></h2>
+          <p class="book-description"></p>
+          <div class="metrics">
+            <span>阅读 <strong data-metric="reads">—</strong></span>
+            <span>下载 <strong data-metric="downloads">—</strong></span>
+          </div>
+          <div class="book-actions">
+            <a class="button primary read-link">在线阅读 <span aria-hidden="true">↗</span></a>
+            <a class="button secondary download-link">下载原件</a>
+          </div>
+        </div>
+      </article>
+    </template>
+
+    <template id="reader-template">
+      <section class="reader" aria-label="电子书阅读器">
+        <div class="reader-header">
+          <div class="reader-title">
+            <a class="back-link" href="./"><span aria-hidden="true">←</span> 书架</a>
+            <h1></h1>
+            <span class="format-tag"></span>
+          </div>
+          <div class="reader-actions">
+            <button class="button secondary" type="button" id="share-page">分享本页</button>
+            <a class="button secondary download-link">下载原件</a>
+            <button class="button secondary" type="button" id="toggle-navigation" aria-controls="reader-navigation" aria-expanded="true">导航</button>
+          </div>
+        </div>
+        <div class="reader-layout">
+          <div class="reading-area">
+            <div class="reader-stage" id="reader-stage" tabindex="0" aria-label="阅读区域">
+              <p id="stage-status" class="stage-status" role="status">正在加载书页…</p>
+            </div>
+            <div class="reader-controls">
+              <div class="page-controls">
+                <button class="icon-button" id="previous-page" type="button" aria-label="上一页" title="上一页" disabled>←</button>
+                <form class="page-form" aria-label="跳转页码">
+                  <input id="page-number" aria-label="页码" type="number" min="1" inputmode="numeric" required>
+                  <span id="page-total"></span>
+                </form>
+                <span id="chapter-location" class="chapter-location" hidden></span>
+                <button class="icon-button" id="next-page" type="button" aria-label="下一页" title="下一页" disabled>→</button>
+              </div>
+              <div class="zoom-controls">
+                <button class="icon-button" type="button" id="zoom-out" aria-label="缩小" title="缩小">−</button>
+                <button class="plain-button" type="button" id="zoom-reset" title="恢复默认缩放">适应</button>
+                <button class="icon-button" type="button" id="zoom-in" aria-label="放大" title="放大">+</button>
+              </div>
+              <output id="reading-progress" class="reading-progress" aria-label="阅读进度">0%</output>
+            </div>
+          </div>
+          <aside class="reader-navigation" id="reader-navigation" aria-label="阅读导航">
+            <div class="navigation-heading">
+              <div class="book-specs"><span class="format-tag"></span><span class="book-length"></span></div>
+              <div class="metrics">
+                <span>阅读 <strong data-metric="reads">—</strong></span>
+                <span>下载 <strong data-metric="downloads">—</strong></span>
+              </div>
+            </div>
+            <div class="nav-tabs" role="group" aria-label="导航内容">
+              <button type="button" data-nav="toc" aria-controls="nav-toc" aria-pressed="true">目录</button>
+              <button type="button" data-nav="search" aria-controls="nav-search" aria-pressed="false">搜索</button>
+              <button type="button" data-nav="pages" aria-controls="nav-pages" aria-pressed="false">全部页</button>
+            </div>
+            <div class="navigation-scroll">
+              <div id="nav-toc" class="nav-panel"></div>
+              <div id="nav-search" class="nav-panel" hidden>
+                <form class="search-form">
+                  <label class="filter">
+                    <span class="magnifier" aria-hidden="true"></span>
+                    <input type="search" aria-label="全文搜索" maxlength="100" placeholder="输入书内关键词" required>
+                  </label>
+                  <button class="button primary" type="submit">搜索</button>
+                </form>
+                <p id="search-note" class="panel-note"></p>
+                <p id="search-status" class="panel-note" role="status"></p>
+                <div id="search-results"></div>
+              </div>
+              <div id="nav-pages" class="nav-panel" hidden></div>
+            </div>
+          </aside>
+        </div>
+      </section>
+    </template>
+  </body>
+</html>

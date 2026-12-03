@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.netlify/
+public/books/.import-*/
+__pycache__/
+.venv/
+.env*
